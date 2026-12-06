@@ -1,0 +1,309 @@
+<!doctype html>
+<!-- The live animation of the Overview page: messages of a topic go through the partitions, then through the stages
+     of the stream job (written as the equivalent PySpark Structured Streaming code), then into the serving DB.
+     Data: /app/static/feed/<company>.json, written by the processor after each micro-batch (streamsim/trace.py). -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --navy:#0B2454; --green:#0B7C62; --mint:#E6F4EF; --light:#F3F5F9; --line:#D5DCE8; --grey:#6B7280;
+          --text:#1F2937; --red:#E0161E; --pink:#FDECEC; --amber:#C98A00; --amberbg:#FFF6E0; --blue:#0969DA; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Source Sans Pro", "Segoe UI", system-ui, sans-serif; color: var(--text);
+         background: transparent; font-size: 14px; }
+  .wrap { position: relative; padding: 4px 2px 8px; }
+  .top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .tab { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 6px 12px; cursor: pointer;
+         font: inherit; font-size: 13px; color: var(--navy); transition: all .2s; }
+  .tab:hover { border-color: var(--green); }
+  .tab.on { background: var(--navy); color: #fff; border-color: var(--navy); }
+  .tab code { font-size: 11.5px; opacity: .75; margin-left: 4px; }
+  .status { margin-left: auto; font-size: 12.5px; color: var(--grey); display: flex; gap: 10px; align-items: center; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--red); display: inline-block;
+         animation: blink 1.2s infinite; }
+  @keyframes blink { 50% { opacity: .25; } }
+  .speed button { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 2px 7px;
+                  font-size: 12px; cursor: pointer; color: var(--grey); }
+  .speed button.on { background: var(--green); color: #fff; border-color: var(--green); }
+  .grid { display: grid; grid-template-columns: 1.05fr 1.55fr .75fr; gap: 12px; align-items: stretch; }
+  .card { background: var(--light); border-radius: 12px; padding: 10px 12px; position: relative; }
+  .card h4 { margin: 0 0 8px; font-size: 11.5px; letter-spacing: .08em; color: var(--green); text-transform: uppercase; }
+  .card h4 span { color: var(--grey); letter-spacing: 0; text-transform: none; font-weight: 400; }
+  /* topic */
+  .producer { font-size: 12px; color: var(--grey); margin-bottom: 6px; }
+  .lane { background: #fff; border-radius: 8px; padding: 6px 8px; margin-bottom: 8px; border: 1px solid var(--line); }
+  .lane .hd { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--grey); margin-bottom: 5px; }
+  .lane .hd b { color: var(--navy); }
+  .track { display: flex; gap: 4px; justify-content: flex-end; overflow: hidden; height: 30px; align-items: center; }
+  .chip { flex: 0 0 auto; min-width: 38px; height: 26px; border-radius: 6px; font: 11px/26px Consolas, monospace;
+          text-align: center; padding: 0 4px; border: 1px solid var(--line); background: #fff; color: var(--grey);
+          cursor: pointer; animation: arrive .45s ease-out; transition: background .4s, color .4s, border-color .4s; }
+  @keyframes arrive { from { transform: translateX(40px); opacity: 0; } to { transform: none; opacity: 1; } }
+  .chip.done { background: var(--mint); color: var(--green); border-color: #BFE3D6; }
+  .chip.alert { background: var(--pink); color: var(--red); border-color: #F5B5B5; font-weight: 700; }
+  .chip.feat { outline: 2px solid var(--navy); outline-offset: 1px; }
+  .legend { font-size: 11.5px; color: var(--grey); line-height: 2; margin-top: 4px; }
+  .legend .chip.lg { display: inline-block; min-width: 28px; height: 20px; line-height: 20px; margin: 0 4px 0 8px;
+                     animation: none; cursor: default; }
+  .legend .chip.lg:first-child { margin-left: 0; }
+  .legend p { margin: 4px 0 0; line-height: 1.4; }
+  .legend .lgfeat { outline: 2px solid var(--navy); outline-offset: 1px; }
+  /* spark */
+  .stage { display: grid; grid-template-columns: 22px 1fr; gap: 2px 8px; padding: 5px 6px; border-radius: 8px;
+           transition: background .25s; }
+  .stage .n { grid-row: span 3; width: 20px; height: 20px; border-radius: 50%; background: #fff; border: 1px solid var(--line);
+              font-size: 11px; text-align: center; line-height: 18px; color: var(--grey); margin-top: 1px;
+              transition: all .25s; }
+  .stage .lb { font-weight: 700; color: var(--navy); font-size: 12.5px; }
+  .stage code { font: 11px Consolas, monospace; color: #475569; white-space: nowrap; overflow: hidden;
+                text-overflow: ellipsis; display: block; }
+  .stage .out { font-size: 12px; min-height: 16px; color: var(--text); opacity: 0; transform: translateY(-3px);
+                transition: opacity .3s, transform .3s; }
+  .stage .out.show { opacity: 1; transform: none; }
+  .stage.active { background: #fff; box-shadow: 0 0 0 1px var(--line); }
+  .stage.active .n { background: var(--navy); color: #fff; border-color: var(--navy); }
+  .out.ok::before { content: "✓ "; color: var(--green); font-weight: 700; }
+  .out.warn { color: var(--amber); } .out.warn::before { content: "⚠ "; }
+  .out.alert { color: var(--red); font-weight: 700; } .out.alert::before { content: "⚡ "; }
+  .out.skip { color: var(--grey); } .out.skip::before { content: "↷ "; }
+  .batch { font-size: 11.5px; color: var(--grey); margin: -4px 0 6px; min-height: 15px; }
+  .batch.pulse { animation: pulse .8s; }
+  @keyframes pulse { 30% { color: var(--green); transform: scale(1.06); } }
+  /* sink */
+  .db { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 10px; text-align: center;
+        transition: box-shadow .3s; }
+  .db.hit { box-shadow: 0 0 0 3px #BFE3D6; } .db.boom { box-shadow: 0 0 0 4px #F5B5B5; }
+  .db .ico { font-size: 26px; } .db .t { font-weight: 700; color: var(--navy); font-size: 13px; }
+  .kv { display: flex; justify-content: space-between; font-size: 12px; margin-top: 8px; color: var(--grey); }
+  .kv b { color: var(--navy); font-size: 15px; }
+  .last { margin-top: 10px; font-size: 12px; background: #fff; border-radius: 8px; padding: 8px; min-height: 64px;
+          border: 1px solid var(--line); }
+  .last.alert { background: var(--pink); border-color: #F5B5B5; color: var(--red); font-weight: 700; }
+  /* bottom */
+  .bottom { display: grid; grid-template-columns: 1.05fr 2.3fr; gap: 12px; margin-top: 12px; }
+  pre { margin: 0; font: 11.5px/1.45 Consolas, monospace; background: #0F1B33; color: #E5E9F0; border-radius: 10px;
+        padding: 10px 12px; height: 178px; overflow: auto; }
+  pre .k { color: #7FD1B9; } pre .m { color: #8FA3C7; }
+  .hist { display: flex; flex-direction: column; gap: 4px; height: 178px; overflow: hidden; }
+  .h { background: #fff; border-radius: 8px; padding: 5px 9px; font-size: 12px; border-left: 4px solid var(--green);
+       animation: arrive .4s ease-out; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .h.alert { border-left-color: var(--red); background: var(--pink); }
+  .h.warn { border-left-color: var(--amber); background: var(--amberbg); }
+  .h code { font-size: 11px; color: var(--grey); margin-right: 6px; }
+  .token { position: absolute; z-index: 10; padding: 0 8px; height: 24px; border-radius: 12px; background: var(--navy);
+           color: #fff; font: 700 11px/24px Consolas, monospace; box-shadow: 0 4px 14px rgba(11,36,84,.35);
+           pointer-events: none; transition: left .45s cubic-bezier(.4,.1,.2,1), top .45s cubic-bezier(.4,.1,.2,1),
+           background .3s, transform .3s; white-space: nowrap; }
+  .token.alert { background: var(--red); box-shadow: 0 4px 16px rgba(224,22,30,.45); }
+  .token.warn { background: var(--amber); }
+  .wait { color: var(--grey); font-size: 13px; padding: 30px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap" id="wrap">
+  <div class="top" id="tabs"></div>
+  <div class="grid">
+    <div class="card" id="topicCard">
+      <h4>Topic <span id="topicName"></span></h4>
+      <div class="producer" id="producer"></div>
+      <div id="lanes"></div>
+      <div class="legend">
+        <span class="chip lg">42</span> in the topic, not processed yet
+        <span class="chip lg done">42</span> processed, offset committed
+        <span class="chip lg alert">42</span> raised an alert
+        <span class="chip lg lgfeat">42</span> the message followed below
+        <p>Same key → same partition: all the events of one card, cell, asset, train or shelf stay in order.
+        The processor reads every partition from its <b>committed offset</b>; <b>lag</b> = end offset − committed.</p>
+      </div>
+    </div>
+    <div class="card" id="sparkCard">
+      <h4>Spark Structured Streaming <span>· what the stream job does to each message</span></h4>
+      <div class="batch" id="batch"></div>
+      <div id="stages"></div>
+    </div>
+    <div class="card">
+      <h4>Sink</h4>
+      <div class="db" id="db"><div class="ico">🗄️</div><div class="t">serving DB</div>
+        <div class="kv"><span>messages traced</span><b id="cntRows">0</b></div>
+        <div class="kv"><span>alerts</span><b id="cntAlerts">0</b></div>
+      </div>
+      <div class="last" id="last">The result of the message appears here.</div>
+    </div>
+  </div>
+  <div class="bottom">
+    <div><div class="card"><h4>The message <span id="msgMeta"></span></h4><pre id="msg">waiting...</pre></div></div>
+    <div><div class="card"><h4>Last messages processed <span>· click one to replay it</span></h4>
+      <div class="hist" id="hist"></div></div></div>
+  </div>
+</div>
+<script>
+const TOPICS = __TOPICS__;
+const SPEEDS = { slow: 1100, normal: 620, fast: 300 };
+let current = TOPICS[0].id, feed = null, speed = "normal", busy = false, lastBatch = null;
+let featured = new Set(), queue = [], counts = {}, shown = {};
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function tabs() {
+  $("tabs").innerHTML = TOPICS.map((t) =>
+    `<button class="tab ${t.id === current ? "on" : ""}" data-id="${t.id}" title="${t.topic}">${t.icon} ${t.name}</button>`
+  ).join("") + `<div class="status"><span><span class="dot"></span> live</span>
+     <span class="speed">${Object.keys(SPEEDS).map((s) => `<button data-s="${s}" class="${s === speed ? "on" : ""}">${s}</button>`).join(" ")}</span></div>`;
+  document.querySelectorAll(".tab").forEach((b) => b.onclick = () => switchTopic(b.dataset.id));
+  document.querySelectorAll(".speed button").forEach((b) => b.onclick = () => { speed = b.dataset.s; tabs(); });
+}
+
+function switchTopic(id) {
+  if (id === current) return;
+  current = id; feed = null; featured = new Set(); queue = []; shown = {}; lastBatch = null;
+  $("lanes").innerHTML = ""; $("stages").innerHTML = ""; $("hist").innerHTML = "";
+  $("msg").textContent = "waiting..."; $("last").textContent = "The result of the message appears here.";
+  $("last").className = "last";
+  tabs(); poll();
+}
+
+function lanesFor(f) {
+  const t = TOPICS.find((x) => x.id === current);
+  $("topicName").textContent = `· ${f.topic} · ${Object.keys(f.end_offsets).length} partitions`;
+  $("producer").innerHTML = `${t.icon} <b>${t.name}</b> systems → <code>producer.send(topic, key, value)</code> · key → partition`;
+  const lanes = $("lanes");
+  Object.keys(f.end_offsets).forEach((p) => {
+    let lane = document.getElementById("lane" + p);
+    if (!lane) {
+      lane = document.createElement("div"); lane.className = "lane"; lane.id = "lane" + p;
+      lane.innerHTML = `<div class="hd"><b>partition ${p}</b><span id="lh${p}"></span></div><div class="track" id="tr${p}"></div>`;
+      lanes.appendChild(lane);
+    }
+    const end = f.end_offsets[p], com = f.committed[p] || 0, tr = $("tr" + p);
+    const from = Math.max(shown[p] ?? end - 10, end - 10);
+    for (let o = from; o < end; o++) {
+      const c = document.createElement("div");
+      c.className = "chip"; c.id = `c${p}-${o}`; c.textContent = o;
+      c.onclick = () => { const r = findRec(+p, o); if (r) { queue.unshift(r); } };
+      tr.appendChild(c);
+    }
+    shown[p] = end;
+    while (tr.children.length > 10) tr.removeChild(tr.firstChild);
+    [...tr.children].forEach((c) => {
+      const o = +c.textContent;
+      if (o < com) c.classList.add("done");
+      const r = findRec(+p, o); if (r && r.alert) c.classList.add("alert");
+      if (r) c.title = `key ${r.key}`;
+    });
+    $("lh" + p).textContent = `end offset ${end} · committed ${com} · lag ${end - com}`;
+  });
+}
+
+function findRec(p, o) {
+  if (!feed) return null;
+  return feed.records.concat(feed.alert_records).find((r) => r.p === p && r.o === o) || null;
+}
+
+function stagesFor(f) {
+  if ($("stages").children.length) return;
+  $("stages").innerHTML = f.stages.map((s, i) => `<div class="stage" id="st-${s.id}"><div class="n">${i + 1}</div>
+     <div class="lb">${s.label}</div><code title='${s.code.replace(/'/g, "&#39;")}'>${s.code}</code><div class="out" id="out-${s.id}"></div></div>`).join("");
+}
+
+function enqueue(f) {
+  for (const r of f.alert_records) {
+    const k = `${r.p}-${r.o}`;
+    if (!featured.has(k) && !queue.find((x) => x.p === r.p && x.o === r.o)) queue.unshift(r);
+  }
+  const fresh = f.records.filter((r) => !featured.has(`${r.p}-${r.o}`));
+  if (queue.length < 2 && fresh.length) queue.push(fresh[fresh.length - 1]);
+}
+
+async function poll() {
+  const want = current;
+  try {
+    const res = await fetch(`/app/static/feed/${want}.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(res.status);
+    const f = await res.json();
+    if (want !== current) return;
+    feed = f;
+    stagesFor(f); lanesFor(f); enqueue(f);
+    if (f.batch_id !== lastBatch) {
+      lastBatch = f.batch_id;
+      const b = $("batch");
+      b.textContent = `micro-batch #${f.batch_id} · ${f.batch_records} messages · every ${f.trigger_s} s · watermark ${f.watermark || "–"}`;
+      b.classList.remove("pulse"); void b.offsetWidth; b.classList.add("pulse");
+    }
+  } catch (e) {
+    if (!feed) $("stages").innerHTML = `<div class="wait">Waiting for the processor's first micro-batch...</div>`;
+  }
+}
+
+function pos(el) {
+  const w = $("wrap").getBoundingClientRect(), r = el.getBoundingClientRect();
+  return { left: r.left - w.left, top: r.top - w.top, w: r.width, h: r.height };
+}
+
+function fmtJson(r) {
+  const v = JSON.stringify(r.value, null, 2)
+    .replace(/"([^"]+)":/g, '<span class="k">"$1"</span>:');
+  return `<span class="m">// key ${r.key} · partition ${r.p} · offset ${r.o}</span>\n${v}`;
+}
+
+async function animate(r) {
+  busy = true;
+  const k = `${r.p}-${r.o}`, ms = SPEEDS[speed], topic = current;
+  featured.add(k);
+  document.querySelectorAll(".chip.feat").forEach((c) => c.classList.remove("feat"));
+  const chip = document.getElementById(`c${r.p}-${r.o}`) || $("tr" + r.p) || $("lanes");
+  chip.classList.add("feat");
+  $("msg").innerHTML = fmtJson(r); $("msgMeta").textContent = `· key ${r.key} · P${r.p} · offset ${r.o}`;
+  document.querySelectorAll(".stage .out").forEach((o) => { o.className = "out"; o.textContent = ""; });
+  document.querySelectorAll(".stage").forEach((s) => s.classList.remove("active"));
+  const tok = document.createElement("div");
+  tok.className = "token"; tok.textContent = `P${r.p} · ${r.o}`;
+  const a = pos(chip); tok.style.left = a.left + "px"; tok.style.top = a.top + "px";
+  $("wrap").appendChild(tok);
+  await sleep(60);
+  for (const s of feed.stages) {
+    if (topic !== current) break;
+    const row = $("st-" + s.id); if (!row) break;
+    const b = pos(row);
+    tok.style.left = (b.left + b.w - tok.offsetWidth - 8) + "px"; tok.style.top = (b.top + 4) + "px";
+    await sleep(Math.min(450, ms * 0.6));
+    document.querySelectorAll(".stage").forEach((x) => x.classList.remove("active"));
+    row.classList.add("active");
+    const step = r.steps[s.id] || { out: "", status: "skip" };
+    const out = $("out-" + s.id); out.textContent = step.out; out.className = "out show " + step.status;
+    if (step.status === "alert") tok.classList.add("alert"); else if (step.status === "warn") tok.classList.add("warn");
+    await sleep(ms);
+  }
+  if (topic === current) {
+    const d = pos($("db"));
+    tok.style.left = (d.left + d.w / 2 - tok.offsetWidth / 2) + "px"; tok.style.top = (d.top + 20) + "px";
+    await sleep(480);
+    counts[current] = counts[current] || { rows: 0, alerts: 0 };
+    counts[current].rows++; if (r.alert) counts[current].alerts++;
+    $("cntRows").textContent = counts[current].rows; $("cntAlerts").textContent = counts[current].alerts;
+    const db = $("db"); db.className = "db " + (r.alert ? "boom" : "hit"); setTimeout(() => db.className = "db", 700);
+    const sinkStep = r.steps.sink || {}, rule = r.steps.rule || {};
+    $("last").className = "last" + (r.alert ? " alert" : "");
+    $("last").innerHTML = `${(r.steps.window || {}).out || ""}<br>${r.alert ? "⚡ " + (rule.out || "") : (rule.out || "")}`;
+    const h = document.createElement("div");
+    const cls = r.alert ? "alert" : (Object.values(r.steps).some((x) => x.status === "warn") ? "warn" : "");
+    h.className = "h " + cls;
+    h.innerHTML = `<code>P${r.p}·${r.o}</code>${rule.out || sinkStep.out || ""}`;
+    h.onclick = () => queue.unshift(r);
+    $("hist").prepend(h);
+    while ($("hist").children.length > 7) $("hist").removeChild($("hist").lastChild);
+  }
+  tok.style.transform = "scale(0)"; await sleep(300); tok.remove();
+  busy = false;
+}
+
+async function loop() {
+  while (true) {
+    if (!busy && feed && queue.length) await animate(queue.shift());
+    else await sleep(250);
+  }
+}
+
+tabs(); poll(); setInterval(poll, 1000); loop();
+</script>
+</body>
+</html>

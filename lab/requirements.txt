@@ -1,0 +1,4 @@
+# The producer and the processor use the Python standard library only. The dashboard needs:
+streamlit==1.51.0
+pandas==2.3.3
+altair==5.5.0

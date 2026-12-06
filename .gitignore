@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+.venv/
+.ruff_cache/
+
+# Local runs of the demo without Docker (STREAM_DIR defaults to lab/data)
+lab/data/
+
+# Your corporate root CA, if you added one
+lab/certs/*.crt
+
+# The animation feed written by the processor
+lab/dashboard/static/feed/

@@ -1,0 +1,41 @@
+# Streaming in action: 5 Moroccan use cases, simulated on your laptop (no Kafka, no Spark, ~300 MB of RAM).
+#
+#   producer ──► topics (append-only logs, 3 partitions) ──► processor (micro-batch every 2 s) ──► serving DB ──► dashboard
+#   = Kafka producers   = Kafka topics                       = Spark Structured Streaming                      :8501
+#
+#   docker compose up -d --build         then open http://localhost:8501
+#   docker compose logs -f processor     watch the micro-batches
+#   docker compose down -v               stop and wipe the data
+services:
+  producer:
+    build: .                        # the 3 services share one image (built once, then cached)
+    image: streaming-demo:local
+    command: ["python", "-m", "streamsim.producer"]
+    environment:
+      AUTO_INCIDENT_SECONDS: "70"   # one automatic incident every 70 s, company after company (0 = off)
+    volumes: ["stream:/data"]
+    restart: unless-stopped
+
+  processor:
+    build: .
+    image: streaming-demo:local
+    command: ["python", "-m", "streamsim.processor"]
+    environment:
+      TRIGGER_SECONDS: "2"          # the micro-batch trigger, like .trigger(processingTime="2 seconds")
+    volumes: ["stream:/data", "feed:/app/dashboard/static/feed"]   # feed = what the Overview animation shows
+    depends_on: [producer]
+    restart: unless-stopped
+
+  dashboard:
+    build: .
+    image: streaming-demo:local
+    command: ["streamlit", "run", "dashboard/app.py", "--server.address=0.0.0.0", "--server.headless=true",
+              "--browser.gatherUsageStats=false"]
+    ports: ["8501:8501"]
+    volumes: ["stream:/data", "feed:/app/dashboard/static/feed"]  # results, incident requests, animation feed
+    depends_on: [processor]
+    restart: unless-stopped
+
+volumes:
+  stream:
+  feed:
